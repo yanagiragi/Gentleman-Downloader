@@ -168,11 +168,12 @@ async function RunDownloadJob (job, urls) {
 async function RunRetryJob (job) {
     try {
         const result = await RetryFailedDownloads({
-            onProgress: progress => {
-                UpdateDownloadJob(job, 0, progress)
-                job.submitted = progress.total
-                job.failed = progress.failed
-                job.succeeded = Math.max(0, progress.completed - progress.failed)
+            onProgress: items => {
+                job.items = items
+                job.submitted = items.length
+                job.succeeded = items.filter(item => item.status === 'completed').length
+                job.failed = items.filter(item => item.status === 'failed').length
+                job.updatedAt = new Date().toISOString()
             }
         })
 
@@ -180,9 +181,6 @@ async function RunRetryJob (job) {
             throw new Error(result.error)
         }
 
-        job.submitted = result.total
-        job.succeeded = result.succeeded
-        job.failed = result.failed
         FinishDownloadJob(job)
         return result
     }
@@ -409,12 +407,11 @@ app.post('/download/retry', (req, res) => {
         return res.status(409).send({ error: 'Wait for the current download job to finish before retrying' })
     }
 
-    const job = CreateDownloadJob(['err.json'], 'retry')
+    const job = CreateDownloadJob([], 'retry')
     if (job == null) {
         return res.status(503).send({ error: 'Too many download jobs' })
     }
 
-    job.items[0].title = 'Retry failed downloads'
     activeRetryJobId = job.id
     RunRetryJob(job)
     res.status(202).send(job)

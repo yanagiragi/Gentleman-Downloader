@@ -611,10 +611,8 @@
                   <span v-if="item.failed > 0"> · {{ item.failed }} failed</span>
                 </div>
                 <div class="download-item-detail" v-else>{{ item.url }}</div>
-                <div class="download-item-detail" v-if="item.currentGallery">
-                  <strong>{{ item.currentGallery }}</strong>
-                  <span v-if="item.currentPage === 'archive'"> · Archive</span>
-                  <span v-else-if="item.currentPage"> · Page {{ item.currentPage }}</span>
+                <div class="download-item-detail" v-if="item.currentPage">
+                  {{ item.currentPage === 'archive' ? 'Archive' : 'Page ' + item.currentPage }}
                 </div>
 
                 <div class="progress" v-if="item.total > 0">
@@ -958,14 +956,7 @@
               submitted: 0,
               succeeded: 0,
               failed: 0,
-              items: [{
-                url: 'err.json',
-                title: 'Retry failed downloads',
-                status: 'queued',
-                completed: 0,
-                total: 0,
-                failed: 0
-              }]
+              items: []
             }
             this.$nextTick(() => this.openDownloadModal())
 

@@ -117,7 +117,7 @@ async function CreateMissingArchives (pendingDownloads, onArchive) {
 
         try {
             if (typeof onArchive === 'function') {
-                onArchive(path.basename(directory))
+                onArchive(directory)
             }
             await CreateArchive(directory)
         }
@@ -185,7 +185,28 @@ function ReportProgress (onProgress, progress) {
     }
 }
 
-async function RefreshRetryUrls (downloads, onProgress) {
+// One progress item per gallery, keyed by output directory.
+function CreateRetryItems (downloads) {
+    const items = new Map()
+    for (const download of downloads) {
+        const directory = GetRetryDirectory(download)
+        if (!items.has(directory)) {
+            items.set(directory, {
+                url: download.galleryUrl || download.galleryTitle,
+                title: download.galleryTitle,
+                status: 'queued',
+                completed: 0,
+                total: 0,
+                failed: 0,
+                currentPage: null
+            })
+        }
+        items.get(directory).total += 1
+    }
+    return items
+}
+
+async function RefreshRetryUrls (downloads, updateItem) {
     const downloadsByGallery = new Map()
 
     for (const download of downloads) {
@@ -202,15 +223,7 @@ async function RefreshRetryUrls (downloads, onProgress) {
     }
 
     for (const [galleryUrl, galleryDownloads] of downloadsByGallery) {
-        const currentGallery = galleryDownloads[0].galleryTitle
-        ReportProgress(onProgress, {
-            status: 'refreshing',
-            completed: 0,
-            total: downloads.length,
-            failed: 0,
-            currentGallery: currentGallery,
-            currentPage: null
-        })
+        updateItem(galleryDownloads[0], { status: 'refreshing' })
 
         try {
             const crawler = CreateCrawler(galleryUrl)
@@ -236,6 +249,7 @@ async function RefreshRetryUrls (downloads, onProgress) {
             // is temporarily unavailable. The normal retry loop will test them.
             console.error(`Unable to refresh image URLs from ${galleryUrl}: ${err}`)
         }
+        updateItem(galleryDownloads[0], { status: 'queued', title: galleryDownloads[0].galleryTitle })
     }
 
     return downloads
@@ -378,48 +392,42 @@ async function DownloadGallery (url, progressOptions = {}) {
 
 async function RetryDownloads (data, onProgress) {
     const errData = []
-    let failedCount = 0
+    const items = CreateRetryItems(data)
+    const report = () => ReportProgress(onProgress, [...items.values()])
+    const updateItem = (download, progress) => {
+        Object.assign(items.get(GetRetryDirectory(download)), progress)
+        report()
+    }
+    const finishFile = (download, failed) => {
+        const item = items.get(GetRetryDirectory(download))
+        item.completed += 1
+        item.failed += failed ? 1 : 0
+        if (item.completed === item.total) {
+            item.status = item.failed > 0 ? 'failed' : 'archiving'
+            item.currentPage = null
+        }
+        report()
+    }
 
-    data = await RefreshRetryUrls(data, onProgress)
+    report()
+    data = await RefreshRetryUrls(data, updateItem)
     errFiles = data
     fs.writeFileSync(errFilesPath, JSON.stringify(data, null, 4))
-
-    ReportProgress(onProgress, {
-        status: 'retrying',
-        completed: 0,
-        total: data.length,
-        failed: 0
-    })
 
     for (let i = 0; i < data.length; ++i) {
         const url = data[i].url
         const filename = data[i].filename
         const options = { uri: url, encoding: 'binary' }
-        const currentGallery = data[i].galleryTitle
-        const currentPage = data[i].page
 
-        ReportProgress(onProgress, {
-            status: 'retrying',
-            completed: i,
-            total: data.length,
-            failed: failedCount,
-            currentGallery: currentGallery,
-            currentPage: currentPage
-        })
+        updateItem(data[i], { status: 'retrying', currentPage: data[i].page })
 
         if (fs.existsSync(filename) && IsValidDownload(filename)) {
             console.log(`Skip ${filename}`)
-            ReportProgress(onProgress, {
-                status: 'retrying',
-                completed: i + 1,
-                total: data.length,
-                failed: failedCount,
-                currentGallery: currentGallery,
-                currentPage: currentPage
-            })
+            finishFile(data[i], false)
             continue
         }
 
+        let failed = false
         try {
             const body = await RequestAsync(options)
             if (!IsValidDownload(filename, body)) {
@@ -436,56 +444,37 @@ async function RetryDownloads (data, onProgress) {
         catch (err) {
             console.error(`Error When Fetching ${url}`)
             errData.push(data[i])
-            failedCount += 1
+            failed = true
         }
 
-        ReportProgress(onProgress, {
-            status: 'retrying',
-            completed: i + 1,
-            total: data.length,
-            failed: failedCount,
-            currentGallery: currentGallery,
-            currentPage: currentPage
-        })
+        finishFile(data[i], failed)
     }
 
     console.log(`Err = ${errData.length}`)
     errFiles = errData
     fs.writeFileSync(errFilesPath, JSON.stringify(errData, null, 4))
-    ReportProgress(onProgress, {
-        status: 'archiving',
-        completed: data.length,
-        total: data.length,
-        failed: errData.length,
-        currentGallery: null,
-        currentPage: null
-    })
-    await CreateMissingArchives(errData, galleryTitle => {
-        ReportProgress(onProgress, {
-            status: 'archiving',
-            completed: data.length,
-            total: data.length,
-            failed: errData.length,
-            currentGallery: galleryTitle,
-            currentPage: null
-        })
+    await CreateMissingArchives(errData, directory => {
+        // Folders without a ZIP are archived too, even when they had nothing to retry.
+        if (!items.has(directory)) {
+            const title = path.basename(directory)
+            items.set(directory, { url: title, title: title, status: 'archiving', completed: 0, total: 0, failed: 0 })
+            report()
+        }
     })
 
-    const result = {
+    for (const item of items.values()) {
+        if (item.status === 'archiving') {
+            item.status = 'completed'
+        }
+    }
+    report()
+
+    return {
         success: errData.length === 0,
         total: data.length,
         succeeded: data.length - errData.length,
         failed: errData.length
     }
-    ReportProgress(onProgress, {
-        status: result.success ? 'completed' : 'failed',
-        completed: data.length,
-        total: data.length,
-        failed: result.failed,
-        currentGallery: null,
-        currentPage: null
-    })
-    return result
 }
 
 async function RetryFailedDownloads (progressOptions = {}) {
@@ -493,7 +482,6 @@ async function RetryFailedDownloads (progressOptions = {}) {
         ? progressOptions.onProgress
         : null
     let data
-    ReportProgress(onProgress, { status: 'preparing', completed: 0, total: 0, failed: 0 })
     try {
         fs.ensureDirSync(StoragePath)
         data = AddMissingRetryDetails(AddMissingGalleryUrls(JSON.parse(fs.readFileSync(errFilesPath))))
@@ -501,9 +489,7 @@ async function RetryFailedDownloads (progressOptions = {}) {
     catch (err) {
         console.log(`Error when parsing ${errFilesPath}, raw=<${err}>`)
         console.log('Abort.')
-        const publicError = 'Unable to read retry data'
-        ReportProgress(onProgress, { status: 'failed', error: publicError })
-        return { success: false, total: 0, succeeded: 0, failed: 0, error: publicError }
+        return { success: false, total: 0, succeeded: 0, failed: 0, error: 'Unable to read retry data' }
     }
     return RetryDownloads(data, onProgress)
 }
