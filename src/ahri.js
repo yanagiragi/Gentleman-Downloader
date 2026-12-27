@@ -30,15 +30,20 @@ function NormalizeURL (url) {
     return normalized.toString()
 }
 
-function DecryptText (html, encryptedText) {
+// Ahri marks encrypted elements with the class "d"; anything else is plain text.
+function DecryptText (html, element, text) {
+    if(!element.hasClass('d')) {
+        return text
+    }
+
     const iv = html.match(/var aei = '([^']+)'/)?.[1]
     const key = html.match(/var aek = '([^']+)'/)?.[1]
-    if(iv == null || key == null || encryptedText.length === 0) {
-        return encryptedText
+    if(iv == null || key == null || text.length === 0) {
+        return text
     }
 
     const decipher = crypto.createDecipheriv('aes-128-cbc', Buffer.from(key), Buffer.from(iv))
-    return decipher.update(encryptedText, 'base64', 'utf8') + decipher.final('utf8')
+    return decipher.update(text, 'base64', 'utf8') + decipher.final('utf8')
 }
 
 class Ahri
@@ -90,8 +95,8 @@ class Ahri
 
     async ParseName() {
         const $ = this.DOM
-        const encryptedTitle = $('.page-title a[href^="post"]').text().trim()
-        this.title = DecryptText(this.html, encryptedTitle)
+        const titleLink = $('.page-title a[href^="post"]')
+        this.title = DecryptText(this.html, titleLink, titleLink.text().trim())
     }
 
     // only fetch one page, returns top 5 results
@@ -110,15 +115,15 @@ class Ahri
                 continue
             }
             const titleLink = $('.title a', blocks[i])
-            const encryptedName = titleLink.attr('title') || titleLink.text().trim()
+            const rawName = titleLink.attr('title') || titleLink.text().trim()
             const relativeHref = titleLink.attr('href')
             const image = $('img', blocks[i])
             const thumb = image.attr('data-src') || image.attr('src')
-            if(encryptedName == null || !relativeHref?.startsWith('post.php?ID=') || thumb == null) {
+            if(rawName == null || !relativeHref?.startsWith('post.php?ID=') || thumb == null) {
                 continue
             }
 
-            const name = DecryptText(result, encryptedName)
+            const name = DecryptText(result, titleLink, rawName)
             const href = new URL(relativeHref, BaseURL).toString()
             candidates.push({title: name, href: href, thumb: thumb})
         }
